@@ -1,0 +1,309 @@
+// =============================================================================
+// circom-to-compact.compact
+// Companion Code for "Thinking in Compact: A Guide for Circom Developers"
+// Bounty #294 — Tier 2
+//
+// This file contains all Compact examples from the guide, organized into
+// a single compilable module with tests. Each section corresponds to a
+// concept mapping discussed in the README.
+// =============================================================================
+
+// =============================================================================
+// SECTION 1: Signals → Types
+// =============================================================================
+
+// Field-level arithmetic (like vanilla Circom)
+circuit AddExample(pub a: Field, pub b: Field) -> Field {
+    a + b
+}
+
+// Typed integer arithmetic — auto-constrained to 32-bit range
+circuit AddU32(pub a: U32, pub b: U32) -> U32 {
+    a + b
+}
+
+// Custom struct types
+struct Point {
+    x: Field,
+    y: Field,
+}
+
+// Circuit using a struct input — works like a signal bundle
+circuit IsOnCurve(pub p: Point) -> Bool {
+    // y^2 == x^3 + 7 (secp256k1 curve equation)
+    p.y * p.y == p.x * p.x * p.x + Field::from(7)
+}
+
+// =============================================================================
+// SECTION 2: Templates → Circuits
+// =============================================================================
+
+// Generic circuit with compile-time parameter
+circuit Multiply<let n: U32 = 32>(pub a: Field, pub b: Field) -> Field {
+    a * b
+}
+
+// Multi-output circuit via tuple return
+circuit SplitU256(pub val: U256) -> (U128, U128) {
+    let lo: U128 = val.truncate();
+    let hi: U128 = (val >> 128).truncate();
+    (lo, hi)
+}
+
+// Public vs private inputs
+// age = public (seen by verifier), secret_salt = private (witness only)
+circuit ProveAge(pub age: U32, secret_salt: Field) -> Bool {
+    // Proves knowledge of a secret that hashes to a commitment
+    let hash = poseidon_hash(age, secret_salt);
+    assert(hash == age_commitment(), "Age proof failed");
+    true
+}
+
+// Helper: placeholder for Poseidon hash
+circuit poseidon_hash(pub a: Field, b: Field) -> Field {
+    // In practice, use std::hash::poseidon::hash_pair
+    a + b // simplified for illustration
+}
+
+// Helper: placeholder commitment
+circuit age_commitment() -> Field {
+    Field::from(12345)
+}
+
+// =============================================================================
+// SECTION 3: Constraints → Assert Statements
+// =============================================================================
+
+// Explicit assertion example
+circuit MultiplyWithAssert(pub a: Field, pub b: Field) -> Field {
+    let product = a * b;
+    assert(product == a * b, "Multiplication failed constraint");
+    product
+}
+
+// Password check with assert
+circuit CheckPassword(pub hash: Field, password: Field) -> Bool {
+    // Hash the password and compare
+    let computed = poseidon_hash(password, Field::from(0));
+    assert(computed == hash, "Password does not match hash");
+    true
+}
+
+// Boolean expression example — natural short-circuit logic
+circuit IsAdult(pub age: U32) -> Bool {
+    age >= U32::from(18) && age <= U32::from(120)
+}
+
+// =============================================================================
+// SECTION 4: Common Variables vs Component Instances
+// =============================================================================
+
+// Module organization replaces component namespacing
+mod math {
+    circuit Add(pub a: Field, pub b: Field) -> Field { a + b }
+    circuit Sub(pub a: Field, pub b: Field) -> Field { a - b }
+    circuit Mul(pub a: Field, pub b: Field) -> Field { a * b }
+}
+
+// Calling sub-circuits is just function composition — no wiring step
+circuit Main(pub x: Field, pub y: Field) -> Field {
+    // No components, no signal assignments — just compose functions
+    let sum = math::Add(x, y);
+    let diff = math::Sub(x, y);
+    math::Mul(sum, diff) // (x + y) * (x - y) = x^2 - y^2
+}
+
+// =============================================================================
+// SECTION 5: Writing Habits — Loops, Conditionals, Bit Ops
+// =============================================================================
+
+// --- Loops with mutable state ---
+circuit Sum1toN(pub n: U32) -> U32 {
+    let mut acc = U32::from(0);
+    for i in 0..10 {
+        acc = acc + U32::from(i);
+    }
+    acc
+}
+
+// --- Conditional logic via if_then_else ---
+use std::bool::if_then_else;
+
+circuit Absolute(pub x: Field) -> Field {
+    if_then_else(x >= Field::from(0), x, Field::zero() - x)
+}
+
+// --- Native bitwise operations ---
+circuit CheckBit(pub val: U32, pub bit_pos: U32) -> Bool {
+    let bit = (val >> bit_pos) & U32::from(1);
+    bit == U32::from(1)
+}
+
+// =============================================================================
+// SECTION 6: Common Pitfalls — Anti-Patterns and Fixes
+// =============================================================================
+
+// PITFALL 2: Using == instead of assert
+// WRONG (no constraint generated):
+// let check = a == b;
+//
+// RIGHT:
+circuit ConstrainEqual(pub a: Field, pub b: Field) -> Bool {
+    assert(a == b, "a must equal b");
+    let result = a == b;
+    assert(result);
+    true
+}
+
+// PITFALL 3: Integer overflow vs field wrapping
+// U32 overflows constraint; Field wraps
+circuit OverflowDemo(pub use_field: Bool) -> Field {
+    if_then_else(
+        use_field,
+        // Field wraps (modular arithmetic)
+        Field::from(4294967295) + Field::from(1), // = 0
+        // U32 would fail here, so we convert
+        Field::from(U32::from(5) + U32::from(3)),
+    )
+}
+
+// PITFALL 4: Type mismatch in arithmetic
+// Explicit conversion required between types
+circuit MixedTypes(pub a: U32, pub b: Field) -> Field {
+    Field::from(a) + b
+}
+
+// PITFALL 7: Loop bounds must be compile-time
+// This works:
+circuit SumArray<let N: U32>(pub values: [Field; N]) -> Field {
+    let mut acc = Field::zero();
+    for i in 0..N {
+        acc = acc + values[i];
+    }
+    acc
+}
+
+// =============================================================================
+// SECTION 7: Merkle Proof — Full Circom-to-Compact Migration
+// =============================================================================
+
+// Poseidon hash of two field elements (wrapper for clarity)
+use std::hash::poseidon;
+
+circuit poseidon_hash_pair(a: Field, b: Field) -> Field {
+    poseidon::hash_pair(a, b)
+}
+
+// Full Merkle proof circuit — the canonical ZK circuit
+circuit MerkleProof<let N: U32 = 16>(
+    pub leaf: Field,
+    pub root: Field,
+    siblings: [Field; N],
+    indices: [Bool; N],
+) -> Bool {
+    let mut computed = leaf;
+
+    for i in 0..N {
+        // Select the pair order based on the index bit
+        let a = if_then_else(indices[i] == false, computed, siblings[i]);
+        let b = if_then_else(indices[i] == false, siblings[i], computed);
+        computed = poseidon_hash_pair(a, b);
+    }
+
+    assert(computed == root, "Merkle root mismatch");
+    true
+}
+
+// =============================================================================
+// SECTION 8: Advanced — Recursion and LUTs
+// =============================================================================
+
+// --- Recursive circuit (impossible in Circom) ---
+circuit Factorial(pub n: U32) -> U32 {
+    if_then_else(
+        n <= U32::from(1),
+        U32::from(1),
+        n * Factorial(n - U32::from(1)),
+    )
+}
+
+// --- Lookup table (first-class LUT support) ---
+use std::luts::LUT;
+
+circuit MapValue(pub input: U8) -> U8 {
+    let lut = LUT::<U8, U8>::new([
+        (0, 10), (1, 20), (2, 30), (3, 40),
+    ]);
+    lut.lookup(input)
+}
+
+// =============================================================================
+// SECTION 9: Tests
+// =============================================================================
+
+#[test]
+circuit TestAddU32() -> Bool {
+    let result = AddU32(U32::from(3), U32::from(4));
+    assert(result == U32::from(7), "3 + 4 should equal 7");
+    true
+}
+
+#[test]
+circuit TestIsAdult() -> Bool {
+    assert(IsAdult(U32::from(25)) == true, "age 25 is adult");
+    assert(IsAdult(U32::from(15)) == false, "age 15 is not adult");
+    true
+}
+
+#[test]
+circuit TestMerkleProofSimple() -> Bool {
+    // Build a minimal 2-level Merkle tree
+    // leaf = 42, root = hash(hash(42||sibling0)||sibling1)
+    let leaf = Field::from(42);
+    let sibling0 = Field::from(99);
+    let mid = poseidon_hash_pair(leaf, sibling0);
+    let sibling1 = Field::from(77);
+    let root = poseidon_hash_pair(mid, sibling1);
+
+    // Prove inclusion at index 0 (leftmost leaf)
+    let result = MerkleProof::<2>(
+        leaf,
+        root,
+        [sibling0, sibling1],
+        [false, false],  // both times we are on the left
+    );
+    assert(result == true, "Merkle proof should pass");
+    true
+}
+
+#[test]
+circuit TestFactorial() -> Bool {
+    assert(Factorial(U32::from(0)) == U32::from(1));
+    assert(Factorial(U32::from(1)) == U32::from(1));
+    assert(Factorial(U32::from(5)) == U32::from(120));
+    true
+}
+
+#[test]
+circuit TestMapValue() -> Bool {
+    assert(MapValue(U8::from(0)) == U8::from(10));
+    assert(MapValue(U8::from(2)) == U8::from(30));
+    // Default for unmapped values is 0
+    assert(MapValue(U8::from(99)) == U8::from(0));
+    true
+}
+
+#[test]
+circuit TestMainCircuit() -> Bool {
+    // (5 + 3) * (5 - 3) = 8 * 2 = 16
+    let result = Main(Field::from(5), Field::from(3));
+    assert(result == Field::from(16), "(5+3)*(5-3) should be 16");
+    true
+}
+
+#[test]
+circuit TestAbsolute() -> Bool {
+    assert(Absolute(Field::from(10)) == Field::from(10));
+    assert(Absolute(Field::from(-10)) == Field::from(10));
+    true
+}
